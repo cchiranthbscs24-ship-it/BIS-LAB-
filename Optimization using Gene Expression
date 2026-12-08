@@ -1,0 +1,379 @@
+import cv2
+import numpy as np
+import random
+import matplotlib.pyplot as plt
+import time
+
+# =====================================
+# 1. LOAD GRAYSCALE IMAGE
+# =====================================
+
+image = cv2.imread("input_image.jpg", cv2.IMREAD_GRAYSCALE)
+
+if image is None:
+    raise FileNotFoundError("Image not found!")
+
+image = cv2.resize(image, (512, 512))
+pixels = image.flatten()
+
+print("Image loaded successfully")
+print("Image size:", image.shape)
+
+
+# =====================================
+# 2. FITNESS FUNCTION (OTSU METHOD)
+# =====================================
+
+hist = np.bincount(pixels, minlength=256).astype(float)
+prob = hist / hist.sum()
+intensities = np.arange(256)
+
+total_mean = np.sum(intensities * prob)
+total_variance = np.sum(
+    prob * (intensities - total_mean) ** 2
+)
+
+def fitness(threshold):
+
+    threshold = int(np.clip(round(threshold), 1, 254))
+
+    w0 = np.sum(prob[:threshold + 1])
+    w1 = np.sum(prob[threshold + 1:])
+
+    if w0 == 0 or w1 == 0:
+        return 0
+
+    mean0 = np.sum(
+        intensities[:threshold + 1] *
+        prob[:threshold + 1]
+    ) / w0
+
+    mean1 = np.sum(
+        intensities[threshold + 1:] *
+        prob[threshold + 1:]
+    ) / w1
+
+    variance = w0 * w1 * (mean0 - mean1) ** 2
+
+    if total_variance == 0:
+        return 0
+
+    return variance / total_variance
+
+
+# =====================================
+# 3. GEP CHROMOSOME INITIALIZATION
+# =====================================
+
+FUNCTIONS = ["+", "-", "*", "/", "MIN", "MAX"]
+
+TERMINALS = [
+    "MEAN", "STD", "MEDIAN",
+    "10", "20", "30", "50",
+    "100", "127", "200", "255"
+]
+
+HEAD_LENGTH = 8
+TAIL_LENGTH = HEAD_LENGTH + 1
+CHROMOSOME_LENGTH = HEAD_LENGTH + TAIL_LENGTH
+
+def create_chromosome():
+
+    head = [
+        random.choice(FUNCTIONS + TERMINALS)
+        for _ in range(HEAD_LENGTH)
+    ]
+
+    tail = [
+        random.choice(TERMINALS)
+        for _ in range(TAIL_LENGTH)
+    ]
+
+    return head + tail
+
+
+# =====================================
+# 4. EXPRESSION TREE DECODING
+# =====================================
+
+def decode(chromosome):
+
+    def node(symbol):
+        return [symbol, []]
+
+    root = node(chromosome[0])
+    queue = [root]
+    position = 1
+
+    while queue and position < len(chromosome):
+
+        current = queue.pop(0)
+
+        if current[0] in FUNCTIONS:
+
+            for _ in range(2):
+
+                if position >= len(chromosome):
+                    break
+
+                child = node(chromosome[position])
+                current[1].append(child)
+                queue.append(child)
+
+                position += 1
+
+    return root
+
+
+# =====================================
+# 5. EVALUATE EXPRESSION TREE
+# =====================================
+
+variables = {
+    "MEAN": float(np.mean(pixels)),
+    "STD": float(np.std(pixels)),
+    "MEDIAN": float(np.median(pixels))
+}
+
+def evaluate(tree):
+
+    symbol = tree[0]
+    children = tree[1]
+
+    if symbol not in FUNCTIONS:
+
+        if symbol in variables:
+            return variables[symbol]
+
+        return float(symbol)
+
+    a = evaluate(children[0])
+    b = evaluate(children[1])
+
+    if symbol == "+":
+        return a + b
+
+    elif symbol == "-":
+        return a - b
+
+    elif symbol == "*":
+        return np.clip(a * b, -10000, 10000)
+
+    elif symbol == "/":
+        return a / b if abs(b) > 0.000001 else a
+
+    elif symbol == "MIN":
+        return min(a, b)
+
+    elif symbol == "MAX":
+        return max(a, b)
+
+
+# =====================================
+# 6. GEP FITNESS EVALUATION
+# =====================================
+
+def evaluate_fitness(chromosome):
+
+    try:
+
+        tree = decode(chromosome)
+        threshold = evaluate(tree)
+
+        if not np.isfinite(threshold):
+            return 0
+
+        return fitness(threshold)
+
+    except (ValueError, IndexError, OverflowError):
+        return 0
+
+
+# =====================================
+# 7. MUTATION
+# =====================================
+
+def mutation(chromosome):
+
+    child = chromosome.copy()
+
+    position = random.randrange(CHROMOSOME_LENGTH)
+
+    if position < HEAD_LENGTH:
+
+        child[position] = random.choice(
+            FUNCTIONS + TERMINALS
+        )
+
+    else:
+
+        child[position] = random.choice(TERMINALS)
+
+    return child
+
+
+# =====================================
+# 8. CROSSOVER
+# =====================================
+
+def crossover(parent1, parent2):
+
+    child1 = parent1.copy()
+    child2 = parent2.copy()
+
+    point = random.randint(1, CHROMOSOME_LENGTH - 1)
+
+    child1[point:], child2[point:] = (
+        child2[point:], child1[point:]
+    )
+
+    return child1, child2
+
+
+# =====================================
+# 9. GENE EXPRESSION PROGRAMMING
+# =====================================
+
+POPULATION_SIZE = 60
+GENERATIONS = 40
+
+population = [
+    create_chromosome()
+    for _ in range(POPULATION_SIZE)
+]
+
+best_chromosome = None
+best_fitness = -1
+fitness_history = []
+
+start_time = time.time()
+
+for generation in range(GENERATIONS):
+
+    scores = [
+        evaluate_fitness(ch)
+        for ch in population
+    ]
+
+    best_index = np.argmax(scores)
+
+    if scores[best_index] > best_fitness:
+
+        best_fitness = scores[best_index]
+
+        best_chromosome = population[
+            best_index
+        ].copy()
+
+    fitness_history.append(best_fitness)
+
+    print(
+        "Generation:", generation + 1,
+        "| Best Fitness:", round(best_fitness, 5)
+    )
+
+    # Elitism
+    new_population = [best_chromosome.copy()]
+
+    while len(new_population) < POPULATION_SIZE:
+
+        # Tournament selection
+        def select_parent():
+
+            indices = random.sample(
+                range(POPULATION_SIZE), 3
+            )
+
+            winner = max(
+                indices, key=lambda i: scores[i]
+            )
+
+            return population[winner].copy()
+
+        parent1 = select_parent()
+        parent2 = select_parent()
+
+        child1, child2 = crossover(parent1, parent2)
+
+        if random.random() < 0.2:
+            child1 = mutation(child1)
+
+        if random.random() < 0.2:
+            child2 = mutation(child2)
+
+        new_population.extend([child1, child2])
+
+    population = new_population[:POPULATION_SIZE]
+
+
+# =====================================
+# 10. FIND OPTIMAL THRESHOLD
+# =====================================
+
+best_tree = decode(best_chromosome)
+
+optimal_threshold = evaluate(best_tree)
+
+optimal_threshold = int(
+    np.clip(round(optimal_threshold), 1, 254)
+)
+
+execution_time = time.time() - start_time
+
+print("\n========== GEP RESULTS ==========")
+
+print("Optimal Threshold:", optimal_threshold)
+print("Best Fitness:", round(best_fitness, 5))
+print("Execution Time:", round(execution_time, 4), "seconds")
+
+
+# =====================================
+# 11. GRAYSCALE IMAGE SEGMENTATION
+# =====================================
+
+_, segmented_image = cv2.threshold(
+    image,
+    optimal_threshold,
+    255,
+    cv2.THRESH_BINARY
+)
+
+
+# =====================================
+# 12. DISPLAY OUTPUT
+# =====================================
+
+plt.figure(figsize=(12, 5))
+
+plt.subplot(1, 2, 1)
+plt.imshow(image, cmap="gray")
+plt.title("Original Grayscale Image")
+plt.axis("off")
+
+plt.subplot(1, 2, 2)
+plt.imshow(segmented_image, cmap="gray")
+plt.title("GEP Segmented Image")
+plt.axis("off")
+
+plt.tight_layout()
+plt.show()
+
+
+# =====================================
+# 13. FITNESS CONVERGENCE GRAPH
+# =====================================
+
+plt.figure(figsize=(8, 5))
+
+plt.plot(
+    range(1, GENERATIONS + 1),
+    fitness_history,
+    marker="o"
+)
+
+plt.xlabel("Generation")
+plt.ylabel("Best Fitness")
+plt.title("GEP Optimization Convergence")
+
+plt.grid(True)
+plt.show()
